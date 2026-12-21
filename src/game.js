@@ -5,9 +5,10 @@ const COLORS=['#7a2a2a','#2a4f7a','#2f5a3c','#6b4a1d','#5a2f6b','#2a6b6b'];
 const CNT=[ // per-player counters shown on panel when non-zero
   ['poison','☠️','Trucizna'],['energy','⚡','Energia'],['exp','✨','Doświadczenie'],
   ['treasure','💰','Treasure'],['rad','☢️','Rad'],['tax','🏛️','Podatek dowódcy']];
-const DEF_OPTS={n:4,life:40,cmdLoss:true,autoKO:true,timer:false,plane:false,awake:true};
+const DEF_OPTS={n:4,life:40,cmdLoss:true,autoKO:true,timer:true,plane:false,awake:true};
 let S=LS.get('mtg.game',null);              // running game
 let opts={...DEF_OPTS,...LS.get('mtg.gameOpts',{})};
+if(!opts.timerV2){opts.timer=true;opts.timerV2=1;LS.set('mtg.gameOpts',opts)}
 opts.n=Math.min(4,Math.max(2,opts.n||4));opts.life=40;opts.cmdLoss=true; // Commander only
 let names=LS.get('mtg.gameNames',[]);
 let SEATS=LS.get('mtg.gameSeats',[]);           // per seat: {deck,cmdr,img}
@@ -50,7 +51,7 @@ function build(){
     return `<div class="gc r${s.rot}" data-p="${i}" style="grid-row:${s.r};grid-column:${s.span?'1 / 3':s.c}">
       <div class="gi"><div class="gbg"></div><div class="glife"></div><div class="gname"></div><div class="gbadges"></div>
       <div class="gtap m" data-d="-1">−</div><div class="gtap p" data-d="1">+</div>
-      <div class="gdelta"></div><div class="gcnt"></div><button class="gmenu" data-menu="${i}">⋯</button></div></div>`}).join('');
+      <div class="gdelta"></div><div class="gturn"><span class="gtime"></span><button class="gpass" data-pass="1">✓ Koniec tury</button></div><div class="gcnt"></div><button class="gmenu" data-menu="${i}">⋯</button></div></div>`}).join('');
   paint();
 }
 function paint(){
@@ -60,14 +61,20 @@ function paint(){
     const bg=c.querySelector('.gbg');
     bg.style.backgroundColor=p.color;bg.style.backgroundImage=p.img?`url("${p.img}")`:'';
     c.querySelector('.glife').textContent=p.life;
-    c.querySelector('.gname').innerHTML=esc(p.name)+(p.cmdr?`<span style="font-weight:400;opacity:.8"> · ${esc(shortCmdr(p.cmdr))}</span>`:'');
+    c.querySelector('.gname').innerHTML=(S.active===i&&!isKO(p,i)?'▶ ':'')+esc(p.name)+(p.cmdr?`<span style="font-weight:400;opacity:.8"> · ${esc(shortCmdr(p.cmdr))}</span>`:'');
     c.querySelector('.gbadges').textContent=(S.monarch===i?'👑':'')+(S.initiative===i?'🏰':'');
     const cmdT=Object.entries(p.cmd).filter(([,v])=>v>0).map(([k,v])=>`⚔️${v}←${(S.players[k]||{}).name||'?'}`);
     c.querySelector('.gcnt').innerHTML=[...CNT.filter(([k])=>p[k]).map(([k,ic])=>`${ic}${p[k]}`),...cmdT].map(x=>`<span>${esc(x)}</span>`).join('');
   });
-  const b=$g('#gTurn');if(b)b.innerHTML=`T${S.turn}${opts.timer?' '+fmtT(Date.now()-S.turnStart):''}`;
+  paintTime();
   const dn=$g('#gDay');if(dn)dn.textContent=S.day==='day'?'☀️':S.day==='night'?'🌙':'◐';
   save();
+}
+function paintTime(){
+  const now=Date.now(),cur=now-S.turnStart;
+  const b=$g('#gTurn');if(b)b.innerHTML=`T${S.turn}`;
+  const el=document.querySelector(`#game .gc[data-p="${S.active}"] .gtime`);
+  if(el){const p=S.players[S.active];el.style.display=opts.timer?'':'none';el.textContent=`⏱ ${fmtT(cur)} · Σ ${fmtT((p.time||0)+cur)}`}
 }
 const fmtT=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 /* ---------- life changes with grouped delta + history ---------- */
@@ -135,7 +142,7 @@ function playerSheet(i){
       if(b.dataset.pick){openPicker(p.name,sel=>{Object.assign(p,sel);SEATS[i]={...sel};saveSeats();paint();playerSheetRefresh(i)});return}
       if(b.dataset.col){p.color=b.dataset.col;paint();playerSheetRefresh(i);return}
       if(b.dataset.noimg){p.img='';p.cmdr='';p.deck='';SEATS[i]={};saveSeats();paint();playerSheetRefresh(i);return}
-      if(b.dataset.tog==='active'){S.active=i;S.turnStart=Date.now();paint();playerSheetRefresh(i);return}
+      if(b.dataset.tog==='active'){closeTurnTime();S.active=i;S.turnStart=Date.now();paint();playerSheetRefresh(i);return}
       if(b.dataset.tog){const k=b.dataset.tog;S[k]=S[k]===i?-1:i;log({p:i,k,d:S[k]===i?1:-1,v:S[k]===i?1:0});paint();playerSheetRefresh(i);return}
       if(b.dataset.ko){p.ko=!p.ko;if(!p.ko&&opts.autoKO&&isKO({...p,ko:false})){p.life=Math.max(p.life,1);p.poison=Math.min(p.poison,9);for(const k in p.cmd)p.cmd[k]=Math.min(p.cmd[k],20)}
         log({p:i,k:'ko',d:p.ko?1:-1,v:p.ko?1:0});paint();playerSheetRefresh(i);return}
@@ -144,7 +151,9 @@ function playerSheet(i){
   });
 }
 function playerSheetRefresh(i){const y=$g('#gSheet').scrollTop;sheet.open=true;playerSheet(i);$g('#gSheet').scrollTop=y}
+function closeTurnTime(){const p=S.players[S.active];if(p)p.time=(p.time||0)+(Date.now()-S.turnStart)}
 function nextTurn(){
+  closeTurnTime();
   Object.values(pend).forEach(P=>P.flush&&P.flush()); // close pending life changes in the old turn
   const n=S.players.length;let a=S.active;
   for(let k=0;k<n;k++){a=(a+1)%n;if(a===0)S.turn++;if(!isKO(S.players[a],a))break}
@@ -173,7 +182,7 @@ function diceSheet(){
       const r=n=>1+Math.floor(crypto.getRandomValues(new Uint32Array(1))[0]/4294967296*n);
       let res;
       if(k==='coin')res=r(2)===1?'Orzeł':'Reszka';
-      else if(k==='player'){const alive=S.players.map((p,i)=>i).filter(i=>!isKO(S.players[i],i));const w=alive[r(alive.length)-1];S.active=w;S.turnStart=Date.now();paint();res=S.players[w].name}
+      else if(k==='player'){const alive=S.players.map((p,i)=>i).filter(i=>!isKO(S.players[i],i));const w=alive[r(alive.length)-1];closeTurnTime();S.active=w;S.turnStart=Date.now();paint();res=S.players[w].name}
       else if(k==='custom'){const n=Math.max(2,+sh.querySelector('#gCust').value||100);LS.set('mtg.custDie',n);res=r(n)+` <span class="mu">/k${n}</span>`}
       else res=r(+k)+` <span class="mu">/k${k}</span>`;
       out.innerHTML='…';setTimeout(()=>out.innerHTML=res,180);if(navigator.vibrate)navigator.vibrate(30)};
@@ -266,7 +275,7 @@ function settingsHTML(inGame){
   const tog=(k,l,d)=>`<div class="gr"><span class="lbl">${l}${d?`<div class="mu">${d}</div>`:''}</span><button class="sw2 ${opts[k]?'on':''}" data-opt="${k}"></button></div>`;
   return `<div class="gr"><span class="lbl">Gracze</span><div class="chips">${[2,3,4].map(n=>`<button data-n="${n}" class="${opts.n===n?'on':''}">${n}</button>`).join('')}</div></div>
     ${tog('autoKO','Auto-KO','Życie ≤ 0, 10 trucizny lub 21 od jednego dowódcy')}
-    ${tog('timer','Czas tury','Licznik czasu na pasku')}
+    ${tog('timer','Czas tury','Licznik czasu tury i łączny czas gracza na jego panelu')}
     ${tog('plane','Planechase','Przycisk planów na pasku (potrzebny internet)')}
     ${tog('awake','Nie wygaszaj ekranu')}
     ${inGame?'<div class="mu" style="margin-top:6px">Liczba graczy działa od nowej gry.</div>':'<div class="mu" style="margin-top:6px">Commander: 40 życia, obrażenia od dowódcy odejmują życie.</div>'}`;
@@ -303,7 +312,7 @@ G.start=function(fresh){
   const el=document.getElementById('game');el.classList.add('on');G.open=true;
   nav({t:'game',v:state.view,game:1});
   build();bar();wake();
-  clearInterval(tick);tick=setInterval(()=>{if(opts.timer)paint()},1000);
+  clearInterval(tick);tick=setInterval(paintTime,1000);
 };
 G.back=function(st){ // called from popstate with the state we landed on; true if handled
   let h=false;
@@ -337,6 +346,7 @@ root.addEventListener('pointerdown',onDown);
 root.addEventListener('pointerup',onUp);root.addEventListener('pointercancel',onCancel);root.addEventListener('pointerleave',onCancel);
 root.addEventListener('contextmenu',e=>e.preventDefault());
 root.addEventListener('click',e=>{
+  if(e.target.closest('[data-pass]')){nextTurn();if(navigator.vibrate)navigator.vibrate(25);return}
   const m=e.target.closest('[data-menu]');if(m){playerSheet(+m.dataset.menu);return}
   const b=e.target.closest('#gBar [data-b]');if(!b)return;
   const k=b.dataset.b;

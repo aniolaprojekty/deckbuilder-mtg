@@ -61,3 +61,19 @@
 .pkimg{position:relative;aspect-ratio:4/3;background:var(--soft-hover) center/cover}
 .pkstar{position:absolute;top:4px;right:6px;color:#fff;font-size:18px;text-shadow:0 1px 4px #000}
 .seatimg{width:52px;height:40px;border-radius:var(--r-btn);background-size:cover;background-position:center;flex:0 0 52px}
+/* active player: marker, turn timer, pass button */
+.gturn{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;z-index:3}
+.gc.active:not(.ko) .gturn{display:flex}
+.gtime{background:#000b;color:#fff;border-radius:var(--r-btn);padding:2px 9px;font:600 14px var(--sans);font-variant-numeric:tabular-nums;white-space:nowrap}
+.gpass{background:var(--teal);color:#111315;border:0;border-radius:var(--r-btn);padding:7px 14px;font:600 14px var(--sans);white-space:nowrap;box-shadow:0 4px 12px #0006}
+.gpass:active{transform:translateY(1px)}
+.gc.active .gname{background:var(--teal);color:#111315}
+.gc.active{box-shadow:inset 0 0 0 4px var(--teal)}
+.gc:not(.active):not(.ko) .gbg{filter:brightness(.72)}
+.gc.active .gcnt{bottom:auto;top:40px}
+.gc.active.r0 .gcnt,.gc.active.r180 .gcnt{top:62px}
+/* rotated (side) panels are short: timer + button in one row, life number nudged up */
+.gc.r90 .gturn,.gc.r270 .gturn{flex-direction:row;bottom:6px;gap:6px}
+.gc.r90 .gpass,.gc.r270 .gpass{padding:5px 10px;font-size:13px}
+.gc.r90 .gtime,.gc.r270 .gtime{font-size:12.5px}
+.gc.active.r90:not(.ko) .glife,.gc.active.r270:not(.ko) .glife{font-size:min(36cqw,26cqh);transform:translateY(-14%)}
