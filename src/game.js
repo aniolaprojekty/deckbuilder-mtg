@@ -5,7 +5,7 @@ const COLORS=['#7a2a2a','#2a4f7a','#2f5a3c','#6b4a1d','#5a2f6b','#2a6b6b'];
 const CNT=[ // per-player counters shown on panel when non-zero
   ['poison','☠️','Trucizna'],['energy','⚡','Energia'],['exp','✨','Doświadczenie'],
   ['treasure','💰','Treasure'],['rad','☢️','Rad'],['tax','🏛️','Podatek dowódcy']];
-const DEF_OPTS={n:4,life:40,cmdLoss:true,autoKO:true,timer:true,plane:false,awake:true};
+const DEF_OPTS={n:4,life:40,cmdLoss:true,autoKO:true,timer:true,limit:0,plane:false,awake:true};
 let S=LS.get('mtg.game',null);              // running game
 let opts={...DEF_OPTS,...LS.get('mtg.gameOpts',{})};
 if(!opts.timerV2){opts.timer=true;opts.timerV2=1;LS.set('mtg.gameOpts',opts)}
@@ -74,7 +74,22 @@ function paintTime(){
   const now=Date.now(),cur=now-S.turnStart;
   const b=$g('#gTurn');if(b)b.innerHTML=`T${S.turn}`;
   const el=document.querySelector(`#game .gc[data-p="${S.active}"] .gtime`);
-  if(el){const p=S.players[S.active];el.style.display=opts.timer?'':'none';el.textContent=`⏱ ${fmtT(cur)} · Σ ${fmtT((p.time||0)+cur)}`}
+  if(el){const p=S.players[S.active];el.style.display=opts.timer?'':'none';
+    const lim=opts.timer?(opts.limit||0)*60000:0,left=lim-cur,over=lim>0&&left<=0,tot=` · Σ ${fmtT((p.time||0)+cur)}`;
+    el.textContent=(!lim?`⏱ ${fmtT(cur)}`:over?`⏰ +${fmtT(-left)}`:`⏳ ${fmtT(left+999)}`)+tot;
+    el.classList.toggle('warn',lim>0&&!over&&left<=30000);el.classList.toggle('over',over);
+    // alert once per turn, and only right at the limit (not when resuming an old game)
+    if(over&&G.open&&alerted!==S.turnStart){alerted=S.turnStart;if(-left<5000)limitAlert()}}
+}
+let alerted=0,ac=null;
+function unlockAudio(){ // browsers allow sound only after a tap
+  if(!opts.timer||!opts.limit)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();if(ac.state!=='running')ac.resume().catch(()=>{})}catch(e){}
+}
+function limitAlert(){
+  if(navigator.vibrate)navigator.vibrate([250,120,250,120,400]);
+  if(ac&&ac.state==='running')[0,.25,.5].forEach(d=>{const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+d;
+    o.frequency.value=880;g.gain.setValueAtTime(.25,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.21)});
 }
 const fmtT=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 /* ---------- life changes with grouped delta + history ---------- */
@@ -271,18 +286,20 @@ function drawPick(){
 function choose(sel){const cb=pickCb;pickCb=null;history.back();setTimeout(()=>cb&&cb(sel),60)}
 function closePicker(){pk().classList.remove('on');G.pickOpen=false}
 /* ---------- settings ---------- */
+const LIMITS=[0,2,3,5,7,10]; // minutes, 0 = no limit
 function settingsHTML(inGame){
   const tog=(k,l,d)=>`<div class="gr"><span class="lbl">${l}${d?`<div class="mu">${d}</div>`:''}</span><button class="sw2 ${opts[k]?'on':''}" data-opt="${k}"></button></div>`;
   return `<div class="gr"><span class="lbl">Gracze</span><div class="chips">${[2,3,4].map(n=>`<button data-n="${n}" class="${opts.n===n?'on':''}">${n}</button>`).join('')}</div></div>
     ${tog('autoKO','Auto-KO','Życie ≤ 0, 10 trucizny lub 21 od jednego dowódcy')}
     ${tog('timer','Czas tury','Licznik czasu tury i łączny czas gracza na jego panelu')}
+    ${opts.timer?`<div class="gr" style="flex-wrap:wrap"><span class="lbl">Limit czasu na turę<div class="mu">Odliczanie, a po czasie dźwięk i wibracja. Tura nie kończy się sama.</div></span><div class="chips">${LIMITS.map(n=>`<button data-lim="${n}" class="${(opts.limit||0)===n?'on':''}">${n?n+' min':'Brak'}</button>`).join('')}</div></div>`:''}
     ${tog('plane','Planechase','Przycisk planów na pasku (potrzebny internet)')}
     ${tog('awake','Nie wygaszaj ekranu')}
     ${inGame?'<div class="mu" style="margin-top:6px">Liczba graczy działa od nowej gry.</div>':'<div class="mu" style="margin-top:6px">Commander: 40 życia, obrażenia od dowódcy odejmują życie.</div>'}`;
 }
 function bindSettings(root,onChange){
   root.onclick=e=>{const b=e.target.closest('button');if(!b)return; // single handler (re-renders must not stack listeners)
-    if(b.dataset.n){opts.n=+b.dataset.n}else if(b.dataset.life){opts.life=+b.dataset.life}else if(b.dataset.opt){opts[b.dataset.opt]=!opts[b.dataset.opt]}else return;
+    if(b.dataset.n){opts.n=+b.dataset.n}else if(b.dataset.lim){opts.limit=+b.dataset.lim}else if(b.dataset.life){opts.life=+b.dataset.life}else if(b.dataset.opt){opts[b.dataset.opt]=!opts[b.dataset.opt]}else return;
     saveOpts();onChange&&onChange()};
 }
 function settingsSheet(){
@@ -345,6 +362,7 @@ root.innerHTML='<div id="gGrid"></div><div id="gBar"></div><div id="gSheet"></di
 root.addEventListener('pointerdown',onDown);
 root.addEventListener('pointerup',onUp);root.addEventListener('pointercancel',onCancel);root.addEventListener('pointerleave',onCancel);
 root.addEventListener('contextmenu',e=>e.preventDefault());
+document.addEventListener('click',unlockAudio);
 root.addEventListener('click',e=>{
   if(e.target.closest('[data-pass]')){nextTurn();if(navigator.vibrate)navigator.vibrate(25);return}
   const m=e.target.closest('[data-menu]');if(m){playerSheet(+m.dataset.menu);return}

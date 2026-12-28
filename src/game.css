@@ -77,3 +77,8 @@
 .gc.r90 .gpass,.gc.r270 .gpass{padding:5px 10px;font-size:13px}
 .gc.r90 .gtime,.gc.r270 .gtime{font-size:12.5px}
 .gc.active.r90:not(.ko) .glife,.gc.active.r270:not(.ko) .glife{font-size:min(36cqw,26cqh);transform:translateY(-14%)}
+/* turn time limit: last 30 s amber, over the limit red and pulsing */
+.gtime.warn{background:#ffb020;color:#111315}
+.gtime.over{background:#c62828;color:#fff;animation:gover 1s ease-in-out infinite alternate}
+@keyframes gover{to{background:#ff5252}}
+@media (prefers-reduced-motion:reduce){.gtime.over{animation:none}}
