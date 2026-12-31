@@ -572,25 +572,72 @@ function freeQty(name,locked){
   let own=0;for(const [k,q] of Object.entries(collection)){const kl=k.toLowerCase();if(kl===lo||kl===fr||kl.split(' // ')[0]===fr)own+=q}
   const l=locked.get(lo)||locked.get(fr);return own-(l?l.q:0);
 }
+/* ---------- commander-aware scoring: what the commander rewards, read from its rules text ---------- */
+const TYPES=['Dragon','Zombie','Hero','Elf','Goblin','Vampire','Angel','Demon','Wizard','Warrior','Knight','Soldier','Spirit','Human','Merfolk','Cat','Dinosaur','Sliver','Faerie','Rogue','Cleric','Elemental','Beast','Insect','Rat','Squirrel','Pirate','Ninja','Samurai','Hydra','Horror','Eldrazi','Golem','Construct','Assassin','Warlock','Druid','Shaman','Monk','Avatar','Phyrexian','Robot','Villain','Ally','Snake','Wolf','Bird','Giant','Dwarf','Treefolk','Fungus','Plant','Spider','Werewolf','Skeleton','Artificer','Mutant','Ape','Shapeshifter'];
+function cmdProfile(d){
+  const cs=d.commanders.map(card).filter(Boolean);
+  const raw=cs.map(c=>c.o||'').join('\n'),o=raw.toLowerCase();
+  const P={ci:new Set(cs.flatMap(c=>(c.ci||'').split('')).filter(Boolean)),tags:[]};
+  const m=o.match(/noncreature spells? with (?:mana value|converted mana cost) (\d+) or (?:greater|more)/);
+  if(m){P.nc=+m[1];P.tags.push(`czary nie-stwory MV≥${m[1]}`)}
+  else if(/noncreature spell/.test(o)){P.nc=0;P.tags.push('czary nie-stwory')}
+  if(/instant (?:or|and) sorcery|instant spell|sorcery spell/.test(o)){P.spells=1;P.tags.push('instanty i sorcery')}
+  if(/artifact spell|artifacts? you control|artifact enters/.test(o)){P.art=1;P.tags.push('artefakty')}
+  if(/enchantment spell|enchantments? you control/.test(o)){P.ench=1;P.tags.push('zaklęcia')}
+  if(/\+1\/\+1 counter/.test(o)){P.counters=1;P.tags.push('żetony +1/+1')}
+  if(/create[^.]*token|tokens? you control/.test(o)){P.tokens=1;P.tags.push('tokeny')}
+  if(/graveyard/.test(o)){P.grave=1;P.tags.push('cmentarz')}
+  if(/lose[sd]? (?:\d+ or more )?life|damage to each opponent|loses life/.test(o)){P.drain=1;P.tags.push('drenaż życia')}
+  if(/gain(?:s|ed)? (?:\d+ )?life|you gain life/.test(o)){P.gain=1}
+  if(/whenever [^.]*attacks|combat damage/.test(o)){P.combat=1}
+  const ty=TYPES.filter(t=>new RegExp('\\b'+t+'s?\\b').test(raw.replace(/^[^\n]*$/,'$&')) && new RegExp('(other|another|each|a|an|non-?)\\s+'+t+'|'+t+'s? (you control|spells?|cards?)','i').test(raw));
+  if(ty.length){P.types=ty;P.tags.push('typ: '+ty.join(', '))}
+  return P;
+}
+const LAND_HOSER=/nonbasic lands are|each land is an? |lands are (?:islands|mountains|swamps|plains|forests)|all lands are|lands don't untap|nonbasic lands don't untap/;
+function synergy(c,P){
+  if(!c||!P)return {v:0,why:''};
+  const o=(c.o||'').toLowerCase(),t=(c.t||'').toLowerCase(),front=t.split('//')[0];
+  if(P.ci.size>=2&&LAND_HOSER.test(o))return {v:-1,why:'⚠️ psuje manę w talii wielokolorowej'};
+  if(/\bland\b/.test(front)&&!/creature/.test(front))return {v:0,why:''};
+  let v=0;const why=[];const creature=/creature/.test(front);
+  if(P.nc!=null&&!creature){if((c.cmc||0)>=P.nc){v+=0.15;why.push(P.nc?`czar MV≥${P.nc}`:'czar nie-stwór')}}
+  else if(P.nc!=null&&creature)v-=0.02;
+  if(P.spells&&/instant|sorcery/.test(front)){v+=0.1;why.push('instant/sorcery')}
+  if(P.art&&/artifact/.test(front)){v+=0.1;why.push('artefakt')}
+  if(P.ench&&/enchantment/.test(front)){v+=0.1;why.push('zaklęcie')}
+  if(P.types&&creature&&P.types.some(x=>front.includes(x.toLowerCase()))){v+=0.15;why.push('typ dowódcy')}
+  if(P.drain&&/each opponent loses|opponents? loses? (?:\d+ |x )?life|whenever an opponent loses life|lose twice|loses that much life|drain/.test(o)){v+=0.08;why.push('drenaż')}
+  if(P.gain&&/whenever you gain life|gain (?:\d+|x) life/.test(o)){v+=0.05;why.push('życie')}
+  if(P.tokens&&/create[^.]*token/.test(o)){v+=0.06;why.push('tokeny')}
+  if(P.counters&&/\+1\/\+1 counter/.test(o)){v+=0.06;why.push('żetony')}
+  if(P.grave&&/graveyard/.test(o)){v+=0.06;why.push('cmentarz')}
+  if(/triggered ability[^.]*triggers an additional time|triggers an additional time/.test(o)&&(P.types||P.nc!=null)){v+=0.1;why.push('podwaja zdolności')}
+  return {v:Math.min(v,0.3),why:why.length?'🎯 '+why.slice(0,2).join(', '):''};
+}
+const qRank=c=>1-Math.log10(Math.max((c&&c.r)||40000,1))/Math.log10(40000);
 function suggest(d){
   const cmdCI=new Set(d.commanders.flatMap(n=>(card(n)||{ci:''}).ci.split('')).filter(Boolean));
+  const P=cmdProfile(d);suggest.prof=P;
   const base=deckCards(d);
   const inDeck=new Set(base.map(c=>c.n));
-  const locked=lockedMap(d.id);suggest.locked=0;
+  const locked=lockedMap(d.id);suggest.locked=0;suggest.hosed=0;
   const cands=Object.keys(collection).map(card).filter(Boolean)
     .filter(c=>{if(locked.size&&freeQty(c.n,locked)<=0){suggest.locked++;return false}return true})
     .filter(c=>!inDeck.has(c.n)&&!BASICS.has(c.n)&&c.lg==='legal'&&[...c.ci].every(x=>cmdCI.has(x))&&!/\b(token|emblem)\b/i.test(c.t))
-    .map(c=>({...c,role:role(c)})).filter(c=>c.r).sort((a,b)=>a.r-b.r);
-  const pool=base.filter(c=>!c.cmd&&!BASICS.has(c.n)).map(c=>({...c,role:role(c),rr:c.r||60000}));
+    .map(c=>{const sy=synergy(c,P);return {...c,role:role(c),syn:sy.v,why:sy.why,e:qRank(c)+sy.v}})
+    .filter(c=>{if(c.syn<=-0.5){suggest.hosed++;return false}return !!c.r})
+    .sort((a,b)=>b.e-a.e);
+  const pool=base.filter(c=>!c.cmd&&!BASICS.has(c.n)).map(c=>{const sy=synergy(c,P);return {...c,role:role(c),rr:c.r||60000,why:sy.why,e:qRank(c)+sy.v}});
   const used=new Set(),out=[];
   for(const c of cands){
     let opts=pool.filter(p=>!used.has(p.n)&&p.role===c.role);
     // roles with no counterpart in deck (e.g. tutor, protection) may replace the weakest flex card
     if(!opts.length&&c.role!=='land')opts=pool.filter(p=>!used.has(p.n)&&(p.role==='other'||p.role==='creature'));
-    opts.sort((a,b)=>b.rr-a.rr);
+    opts.sort((a,b)=>a.e-b.e);
     const cut=opts[0];
     if(!cut)continue;
-    if(c.r<cut.rr*0.6&&cut.rr-c.r>300){used.add(cut.n);out.push({inn:c,out:cut,gain:cut.rr-c.r})}
+    if(c.e-cut.e>=0.06){used.add(cut.n);out.push({inn:c,out:cut,gain:c.e-cut.e})}
   }
   return out;
 }
@@ -655,7 +702,7 @@ function draw(d){
   $('#protect').onchange=e=>{state.protect=e.target.checked;state.accepted=[];saveState();draw(d)};
   $('#autoAcc').onclick=()=>{ // greedy: best gains first, keep bracket <= target
     const pick=[];
-    for(const s of raiseFirst(sugg,mode,(a,b)=>(a.inn.r||9e9)-(b.inn.r||9e9))){if(bracket(applySwaps(d,[...pick,s])).b<=target)pick.push(s)}
+    for(const s of raiseFirst(sugg,mode,(a,b)=>b.inn.e-a.inn.e)){if(bracket(applySwaps(d,[...pick,s])).b<=target)pick.push(s)}
     state.accepted=pick.map(s=>s.inn.n);saveState();draw(d);toast(`Wybrano ${pick.length} zamian`)};
   $('#upHead').querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{state.mode=b.dataset.mode;
     // drop accepted swaps that exceed the new target
@@ -678,14 +725,14 @@ function draw(d){
     return {up,html:`<div class="sw">${s.inn.img?`<img src="${esc(s.inn.img)}" alt="" loading="lazy" data-cmp="${i}">`:`<div data-cmp="${i}" class="noimg">🔍</div>`}
       <div><div class="in" data-cmp="${i}">＋ ${esc(s.inn.n)} <span class="mu">#${s.inn.r}</span></div>
       <div class="out" data-cmp="${i}">－ ${esc(s.out.n)} <span class="mu">#${s.out.r||'—'}</span></div>
-      <div class="mu">${ROLE_PL[s.inn.role]}</div>
+      <div class="mu">${ROLE_PL[s.inn.role]}${s.inn.why?` · <span style="color:var(--teal-dk)">${esc(s.inn.why)}</span>`:''}${s.out.why&&!s.inn.why?` · wychodząca: ${esc(s.out.why)}`:''}</div>
       <div>${up?`<span class="pill ${bCls(bWith)}">↑ Bracket ${bLabel(bWith)}</span>`:'<span class="pill">bracket bez zmian</span>'}${tags.join('')}</div>
       <label><input type="checkbox" data-acc="${esc(s.inn.n)}" ${isAcc?'checked':''}> Akceptuj</label></div></div>`};
   }).filter(Boolean);
   // in "raise" mode show bracket-raising cards first
   if(mode!=='keep')items.sort((a,b)=>b.up-a.up);
   $('#upBody').innerHTML=`<div class="box"><h3>${mode==='keep'?'Upgrade bez zmiany bracketu':'Upgrade do Bracketu '+bLabel(target)} (${items.length})</h3>
-    <div class="mu">＋ z Twojej kolekcji, － z preconu. Dotknij karty, żeby porównać. #liczba = ranking EDHREC (niżej = częściej grana).${hidden?` Ukryto ${hidden} przekraczających cel.`:''}${suggest.locked?` 🔒 Pominięto ${suggest.locked} kart zajętych w Twoich taliach.`:''}</div>${items.map(x=>x.html).join('')||'<div class="mu" style="margin-top:8px">Brak propozycji mieszczących się w celu.</div>'}</div>`;
+    <div class="mu">＋ z Twojej kolekcji, － z preconu. Dotknij karty, żeby porównać. #liczba = ranking EDHREC (niżej = częściej grana).${suggest.prof&&suggest.prof.tags.length?` 🎯 Dowódca premiuje: ${esc(suggest.prof.tags.join(', '))}.`:''}${suggest.hosed?` Odrzucono ${suggest.hosed} kart psujących manę.`:''}${hidden?` Ukryto ${hidden} przekraczających cel.`:''}${suggest.locked?` 🔒 Pominięto ${suggest.locked} kart zajętych w Twoich taliach.`:''}</div>${items.map(x=>x.html).join('')||'<div class="mu" style="margin-top:8px">Brak propozycji mieszczących się w celu.</div>'}</div>`;
 }
 function drawDeck(d,acc){
   const outN=new Set(acc.map(s=>s.out.n)),inN=new Set(acc.map(s=>s.inn.n));
@@ -745,12 +792,14 @@ async function loadBuyPool(d){
 function buySuggest(d,pool){
   const locked=lockedMap(d.id);
   const cmdCI=new Set(d.commanders.flatMap(n=>(card(n)||{ci:''}).ci.split('')).filter(Boolean));
-  const sc=c=>pool.fallback?Math.max(0,1-(c.r||40000)/40000):(pool.score.get(c.n)||0);
+  const P=cmdProfile(d);
+  const sc0=c=>pool.fallback?Math.max(0,1-(c.r||40000)/40000):(pool.score.get(c.n)||0);
+  const sc=c=>{const sy=synergy(c,P);return {s:sc0(c)+sy.v*0.6,why:sy.why,syn:sy.v}};
   const base=deckCards(d),inDeck=new Set(base.map(c=>c.n));
   const cands=[...pool.score.keys()].map(card).filter(Boolean)
     .filter(c=>!inDeck.has(c.n)&&!BASICS.has(c.n)&&c.lg==='legal'&&[...c.ci].every(x=>cmdCI.has(x)))
-    .map(c=>({...c,role:role(c),s:sc(c)})).sort((a,b)=>b.s-a.s);
-  const cut=base.filter(c=>!c.cmd&&!BASICS.has(c.n)).map(c=>({...c,role:role(c),s:sc(c)}));
+    .map(c=>({...c,role:role(c),...sc(c)})).filter(c=>c.syn>-0.5).sort((a,b)=>b.s-a.s);
+  const cut=base.filter(c=>!c.cmd&&!BASICS.has(c.n)).map(c=>({...c,role:role(c),...sc(c)}));
   const used=new Set(),out=[];
   for(const c of cands){
     let opts=cut.filter(p=>!used.has(p.n)&&p.role===c.role);
@@ -797,7 +846,7 @@ async function drawBuy(d,b0,target,mode){
     ${shown.map((s,i)=>`<div class="sw">${s.inn.img?`<img src="${esc(s.inn.img)}" alt="" loading="lazy" data-bcmp="${i}">`:`<div data-bcmp="${i}" class="noimg">🔍</div>`}
       <div><div class="in" data-bcmp="${i}">＋ ${esc(s.inn.n)} ${s.own?'<span class="pill b12">masz ✓</span>':`<span class="mu">${s.inn.p!=null?s.inn.p.toFixed(2)+' €':'brak ceny'}</span>${s.lockedIn&&collection[s.inn.n]?` <span class="pill">🔒 w: ${esc(s.lockedIn[0])}</span>`:''}`}</div>
       <div class="out" data-bcmp="${i}">－ ${esc(s.out.n)}</div>
-      <div class="mu">${ROLE_PL[s.inn.role]} · ocena ${(s.inn.s*100).toFixed(0)} vs ${(s.out.s*100).toFixed(0)}</div>
+      <div class="mu">${ROLE_PL[s.inn.role]} · ocena ${(s.inn.s*100).toFixed(0)} vs ${(s.out.s*100).toFixed(0)}${s.inn.why?` · <span style="color:var(--teal-dk)">${esc(s.inn.why)}</span>`:''}</div>
       <div>${s.inn.gc?'<span class="pill b3">Game Changer</span>':''}${isMLD(s.inn)?'<span class="pill b4">MLD</span>':''}${isXT(s.inn)?'<span class="pill">Extra turn</span>':''}</div>
       ${s.own?'':`<a class="mu" href="https://www.cardmarket.com/pl/Magic/Products/Search?searchString=${encodeURIComponent(s.inn.n.split(' // ')[0])}" target="_blank" rel="noopener">Cardmarket ↗</a>`}</div></div>`).join('')||'<div class="mu" style="margin-top:8px">Brak ulepszeń mieszczących się w celu i budżecie.</div>'}</div>`;
   const upd=()=>{state.buyN=$('#buyN').value;state.maxPer=parseFloat(($('#maxPer').value||'').replace(',','.'))||0;state.budget=parseFloat(($('#budget').value||'').replace(',','.'))||0;saveState();drawBuy(d,b0,target,mode)};
