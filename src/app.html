@@ -282,6 +282,16 @@ async function imgData(url){
   try{const r=await _webFetch(url);if(r.ok){const b=await r.blob();return await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>res(null);fr.readAsDataURL(b)})}}catch(e){}
   try{return await new Promise(res=>{const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{try{const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);res(c.toDataURL('image/jpeg',.9))}catch(e){res(null)}};im.onerror=()=>res(null);im.src=url})}catch(e){return null}
 }
+// fallback: another printing with a real scan (the default printing may have a missing/placeholder image)
+async function altImg(name){
+  try{const r=await wfetch(SCRY+'/cards/search?unique=prints&order=released&dir=desc&q='+encodeURIComponent('!"'+name.split(' // ')[0]+'" game:paper'));
+    if(!r.ok)return null;const j=await r.json();
+    const urls=(j.data||[]).filter(c=>c.image_status==='highres_scan'||c.image_status==='lowres')
+      .map(c=>(c.image_uris||(c.card_faces&&c.card_faces[0].image_uris)||{}).normal).filter(Boolean);
+    for(const u of urls.slice(0,4)){const d=await imgData(u);if(d)return d;await sleep(100)}
+  }catch(e){}
+  return null;
+}
 // entries: [{name,qty}] — builds the PDF and shares/saves it
 async function makeCardPdf(title,entries,onProg){
   entries=entries.filter(e=>e.name&&e.qty>0);
@@ -296,7 +306,7 @@ async function makeCardPdf(title,entries,onProg){
   const W=63,H=88,X0=(210-3*W)/2,Y0=(297-3*H)/2;
   const list=[];entries.forEach(e=>{for(let k=0;k<e.qty;k++)list.push(e.name)});
   const imgs=new Map();let done=0;
-  for(const n of [...new Set(list)]){const c=card(n);imgs.set(n,c&&c.img?await imgData(bigImg(c)):null);done++;onProg&&onProg(.1+.85*done/new Set(list).size,`Pobieram zdjęcia ${done}/${new Set(list).size}…`)}
+  for(const n of [...new Set(list)]){const c=card(n);let im=c&&c.img?await imgData(bigImg(c)):null;if(!im){im=await altImg(c?c.n:n);await sleep(100)}imgs.set(n,im);done++;onProg&&onProg(.1+.85*done/new Set(list).size,`Pobieram zdjęcia ${done}/${new Set(list).size}…`)}
   const A=t=>String(t).replace(/ł/g,'l').replace(/Ł/g,'L').normalize('NFD').replace(/[\u0300-\u036f]/g,''); // standard PDF font: no Polish diacritics
   const head=(pg)=>{doc.setFontSize(9);doc.setTextColor(90);doc.text(A(`${title} · ${total} kart · strona ${pg}/${Math.ceil(list.length/9)}`),X0,Y0-5);doc.text('MTG Aniola',210-X0,Y0-5,{align:'right'})};
   list.forEach((n,i)=>{
