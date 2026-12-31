@@ -646,6 +646,29 @@ function applySwaps(d,swaps){
   for(const s of swaps){m.delete(s.out.n);m.set(s.inn.n,{...s.inn,qty:1})}
   return [...m.values()];
 }
+// Export accepted upgrade swaps as a readable summary (+ plain "1 Name" lists for other apps)
+function changesText(d,acc,b0,bNow){
+  const date=new Date().toLocaleDateString('pl-PL');
+  const L=[`Upgrade: ${d.name} (${d.commanders.join(' / ')})`,`Data: ${date} · Bracket: ${bLabel(b0.b)} → ${bLabel(bNow.b)} · zamian: ${acc.length}`,''];
+  L.push('ZAMIANY:');acc.forEach((s,i)=>L.push(`${i+1}. − ${s.out.n}  →  + ${s.inn.n}`));
+  L.push('','WYCHODZĄ:',...acc.map(s=>'1 '+s.out.n),'','WCHODZĄ:',...acc.map(s=>'1 '+s.inn.n));
+  if(bNow.why.length)L.push('','Bracket po zmianach:',...bNow.why.map(x=>'• '+x));
+  L.push('','— MTG Anioła');
+  return L.join('\n');
+}
+function exportChanges(d,acc,b0,bNow){
+  if(!acc.length){toast('Najpierw zaakceptuj zamiany');return}
+  const text=changesText(d,acc,b0,bNow);
+  $('#zoomIn').innerHTML=`<h3>📤 Eksport zmian</h3><div class="mu">${acc.length} zamian w „${esc(d.name)}” · Bracket ${bLabel(b0.b)} → ${bLabel(bNow.b)}</div>
+    <textarea readonly id="chTxt" style="margin-top:8px;min-height:220px;font-size:12px">${esc(text)}</textarea>
+    <div class="row" style="margin-top:10px"><button class="btn" id="chTxtBtn">📄 Zapisz / udostępnij TXT</button><button class="btn sec" id="chCopy">Kopiuj</button><button class="btn sec" id="chIn">Kopiuj tylko wchodzące</button></div>`;
+  $('#zoom').style.display='block';nav({t:curTab,v:state.view,zoom:1});
+  $('#zoomIn').onclick=e=>e.stopPropagation();
+  const cp=async(t,msg)=>{try{await navigator.clipboard.writeText(t);toast(msg)}catch(e){$('#chTxt').select();toast('Zaznaczono — skopiuj ręcznie')}};
+  $('#chTxtBtn').onclick=()=>exportTxt('zmiany-'+fileSafe(d.name)+'.txt',text+'\n');
+  $('#chCopy').onclick=()=>cp(text,'Skopiowano zestawienie zmian');
+  $('#chIn').onclick=()=>cp(acc.map(s=>'1 '+s.inn.n).join('\n'),'Skopiowano karty wchodzące');
+}
 let busy=false,loaded=null,miss=[];
 const bigImg=c=>c&&c.img?c.img.replace('/small/','/normal/'):'';
 function cardHTML(c){
@@ -695,8 +718,9 @@ function draw(d){
     <label class="mu" style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13.5px;color:var(--text)"><input type="checkbox" id="protect" ${state.protect!==false?'checked':''}> 🔒 Nie bierz kart z moich talii</label>
     <div class="mu" style="font-size:12px">${(()=>{const ids=myDeckIds(d.id);return ids.length?'Chronione: '+ids.map(id=>esc(DECKS.find(x=>x.id===id).name)).join(', '):'Brak innych Twoich talii — oznacz je ★ w Preconach lub dodaj do kolekcji.'})()}</div>
     <div class="seg" style="margin-top:10px">${modes.map(([m,t])=>`<button data-mode="${m}" class="${mode===m?'on':''}">${t}</button>`).join('')}</div>
-    <div class="row" style="margin-top:8px"><button class="btn" id="autoAcc">Zastosuj najlepsze (cel: B${bLabel(target)})</button><button class="btn sec" id="rstAcc">Cofnij wszystkie</button><button class="btn sec" id="cpDeck">Kopiuj listę</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="autoAcc">Zastosuj najlepsze (cel: B${bLabel(target)})</button><button class="btn sec" id="rstAcc">Cofnij wszystkie</button><button class="btn sec" id="cpDeck">Kopiuj listę</button><button class="btn sec" id="expCh" ${acc.length?'':'disabled'}>📤 Eksportuj zmiany${acc.length?` (${acc.length})`:''}</button></div>
     <div class="seg" style="margin-top:10px"><button data-view="sug" class="${view==='sug'?'on':''}">Z kolekcji</button><button data-view="buy" class="${view==='buy'?'on':''}">Do kupienia</button><button data-view="deck" class="${view==='deck'?'on':''}">Lista talii</button></div>`;
+  $('#expCh').onclick=()=>exportChanges(d,acc,b0,bNow);
   $('#cpDeck').onclick=async()=>{const t=applySwaps(d,acc).map(c=>(c.qty||1)+' '+c.n).join('\n');try{await navigator.clipboard.writeText(t);toast('Lista skopiowana')}catch(e){toast('Kopiowanie zablokowane')}};
   $('#rstAcc').onclick=()=>{state.accepted=[];saveState();draw(d)};
   $('#protect').onchange=e=>{state.protect=e.target.checked;state.accepted=[];saveState();draw(d)};
