@@ -149,6 +149,7 @@ details summary{cursor:pointer}
     <div class="mu">Jedna karta w wierszu: „4 Sol Ring”, „1x Arcane Signet (CMR) 297”. Działa z eksportem z Moxfield/Archidekt/ManaBox.<br><b>Na Androidzie najprościej:</b> w ManaBox wybierz eksport/udostępnij listy → <b>MTG Anioła</b>.</div>
     <textarea id="imp" placeholder="1 Sol Ring&#10;2 Cultivate"></textarea>
     <div class="row" style="margin-top:8px"><button class="btn" id="impBtn">Dodaj do kolekcji</button><button class="btn sec" id="expBtn">Kopiuj kolekcję</button><button class="btn sec" id="clrBtn">🗑️ Usuń kolekcję</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn sec" id="pdfBtn">🖼️ PDF ze zdjęciami z listy</button></div>
   </div>
   <div class="designed">MTG Anioła · designed by <b>Anioła</b></div>
 </section>
@@ -260,18 +261,78 @@ async function orderCardmarket(text,count){
 }
 const SCRY='https://api.scryfall.com';
 // Save/share a .txt: Android app → system share sheet (Drive, mail, messengers…); browser → share or download
-async function exportTxt(fname,text){
-  const C=window.Capacitor,P=C&&C.Plugins;
+async function exportTxt(fname,text){return exportFile(fname,text,'text/plain')}
+// data: string (text) or {b64} (binary, base64) — Android: share sheet; browser: share or download
+async function exportFile(fname,data,mime){
+  const C=window.Capacitor,P=C&&C.Plugins;const b64=data&&data.b64;
   try{
     if(P&&P.Filesystem&&P.Share&&C.isNativePlatform&&C.isNativePlatform()){
-      const w=await P.Filesystem.writeFile({path:fname,data:text,directory:'CACHE',encoding:'utf8'});
-      await P.Share.share({title:fname,files:[w.uri],dialogTitle:'Zapisz lub wyślij listę'});return true}
-    const f=new File([text],fname,{type:'text/plain'});
+      const w=await P.Filesystem.writeFile(b64?{path:fname,data:b64,directory:'CACHE'}:{path:fname,data,directory:'CACHE',encoding:'utf8'});
+      await P.Share.share({title:fname,files:[w.uri],dialogTitle:'Zapisz lub wyślij plik'});return true}
+    const f=new File([b64?Uint8Array.from(atob(b64),c=>c.charCodeAt(0)):data],fname,{type:mime});
     if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f],title:fname});return true}catch(e){if(e.name==='AbortError')return false}}
     const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=fname;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);return true;
-  }catch(e){toast('Nie udało się zapisać pliku — użyj „Kopiuj”');return false}
+  }catch(e){if(e&&/cancel/i.test(e.message||''))return false;toast('Nie udało się zapisać pliku — użyj „Kopiuj”');return false}
 }
 const fileSafe=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').toLowerCase();
+/* ---------- PDF ze zdjęciami kart (A4, 3×3, rozmiar karty 63×88 mm) ---------- */
+let pdfLib=null;
+function loadPdfLib(){return pdfLib||(pdfLib=new Promise((ok,no)=>{if(window.jspdf)return ok();const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';sc.onload=ok;sc.onerror=()=>{pdfLib=null;no(new Error('Nie udało się wczytać modułu PDF — sprawdź internet'))};document.head.appendChild(sc)}))}
+async function imgData(url){
+  try{const r=await _webFetch(url);if(r.ok){const b=await r.blob();return await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>res(null);fr.readAsDataURL(b)})}}catch(e){}
+  try{return await new Promise(res=>{const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{try{const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);res(c.toDataURL('image/jpeg',.9))}catch(e){res(null)}};im.onerror=()=>res(null);im.src=url})}catch(e){return null}
+}
+// entries: [{name,qty}] — builds the PDF and shares/saves it
+async function makeCardPdf(title,entries,onProg){
+  entries=entries.filter(e=>e.name&&e.qty>0);
+  if(!entries.length){toast('Lista jest pusta');return false}
+  const total=entries.reduce((a,e)=>a+e.qty,0);
+  if(total>180){toast('Za dużo kart naraz (max 180)');return false}
+  onProg&&onProg(0,'Wczytuję moduł PDF…');
+  await loadPdfLib();
+  onProg&&onProg(.05,'Pobieram dane kart…');
+  const missing=await fetchCards(entries.map(e=>e.name));
+  const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'mm',format:'a4'});
+  const W=63,H=88,X0=(210-3*W)/2,Y0=(297-3*H)/2;
+  const list=[];entries.forEach(e=>{for(let k=0;k<e.qty;k++)list.push(e.name)});
+  const imgs=new Map();let done=0;
+  for(const n of [...new Set(list)]){const c=card(n);imgs.set(n,c&&c.img?await imgData(bigImg(c)):null);done++;onProg&&onProg(.1+.85*done/new Set(list).size,`Pobieram zdjęcia ${done}/${new Set(list).size}…`)}
+  const A=t=>String(t).replace(/ł/g,'l').replace(/Ł/g,'L').normalize('NFD').replace(/[\u0300-\u036f]/g,''); // standard PDF font: no Polish diacritics
+  const head=(pg)=>{doc.setFontSize(9);doc.setTextColor(90);doc.text(A(`${title} · ${total} kart · strona ${pg}/${Math.ceil(list.length/9)}`),X0,Y0-5);doc.text('MTG Aniola',210-X0,Y0-5,{align:'right'})};
+  list.forEach((n,i)=>{
+    const k=i%9;if(k===0){if(i)doc.addPage();head(i/9+1)}
+    const x=X0+(k%3)*W,y=Y0+Math.floor(k/3)*H,im=imgs.get(n);
+    if(im){doc.addImage(im,im.startsWith('data:image/png')?'PNG':'JPEG',x+.5,y+.5,W-1,H-1,n,'FAST')}
+    else{doc.setDrawColor(150);doc.rect(x+.5,y+.5,W-1,H-1);doc.setFontSize(11);doc.setTextColor(30);doc.text(doc.splitTextToSize(A(n),W-8),x+4,y+12)}
+  });
+  const fails=[...imgs.values()].filter(v=>!v).length;
+  onProg&&onProg(1,'Zapisuję…');
+  const b64=doc.output('datauristring').split(',')[1];
+  const ok=await exportFile('karty-'+(fileSafe(title)||'lista')+'.pdf',{b64},'application/pdf');
+  onProg&&onProg(1,ok?`✅ Gotowe: ${total} kart, ${Math.ceil(list.length/9)} str.`:'Anulowano');
+  if(missing.length)toast('Nie znaleziono: '+missing.slice(0,3).join(', ')+(missing.length>3?'…':''));
+  else if(fails)toast(`${fails} kart bez zdjęcia (wstawiono nazwę)`);
+  return ok;
+}
+// Dialog: edit the list + title, then build the PDF
+function pdfDialog(title,text){
+  $('#zoomIn').innerHTML=`<h3>🖼️ PDF ze zdjęciami kart</h3>
+    <div class="mu">A4, 9 kart na stronę w prawdziwym rozmiarze (63×88 mm). Jedna karta w wierszu: „1 Sol Ring”.</div>
+    <input id="pdfT" style="margin-top:8px" value="${esc(title)}" placeholder="Tytuł">
+    <textarea id="pdfL" style="margin-top:8px;min-height:160px;font-size:13px" placeholder="1 Sol Ring&#10;1 Counterspell">${esc(text||'')}</textarea>
+    <div class="prog"><i id="pdfP"></i></div><div class="mu" id="pdfM"></div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="pdfGo">🖼️ Utwórz PDF</button><button class="btn sec" id="pdfNo">Zamknij</button></div>`;
+  $('#zoom').style.display='block';nav({t:curTab,v:state.view,zoom:1});
+  $('#zoomIn').onclick=e=>e.stopPropagation();
+  $('#pdfNo').onclick=()=>history.back();
+  $('#pdfGo').onclick=async()=>{
+    const b=$('#pdfGo');if(b.disabled)return;b.disabled=true;
+    const entries=Object.entries(parseList($('#pdfL').value)).map(([name,qty])=>({name,qty}));
+    try{await makeCardPdf($('#pdfT').value.trim()||'Karty',entries,(p,m)=>{const e=$('#pdfP');if(e)e.style.width=(p*100)+'%';const t=$('#pdfM');if(t)t.textContent=m})}
+    catch(e){const t=$('#pdfM');if(t)t.innerHTML=`<span class="warn">${esc(e.message||e)}</span>`}
+    finally{b.disabled=false}
+  };
+}
 // owned quantity by card name (case-insensitive, front face of double-faced cards)
 function ownedMap(){const m=new Map();for(const [n,q] of Object.entries(collection)){for(const k of [n.toLowerCase(),n.split(' // ')[0].toLowerCase()])m.set(k,(m.get(k)||0)+q)}return m}
 function missingFor(d,skipBasics){
@@ -472,6 +533,7 @@ function parseList(txt){
   return out;
 }
 function addToCol(map){let k=0;for(const [n,q] of Object.entries(map)){collection[n]=(collection[n]||0)+q;k+=q}saveCol();renderCol();state.accepted=[];saveState();return k}
+$('#pdfBtn').onclick=()=>pdfDialog('Moje karty',$('#imp').value);
 $('#impBtn').onclick=()=>{const m=parseList($('#imp').value);const k=addToCol(m);$('#imp').value='';toast(`Dodano ${k} kart`)};
 $('#clrBtn').onclick=async()=>{
   const n=Object.values(collection).reduce((a,b)=>a+b,0),u=Object.keys(collection).length;
@@ -661,12 +723,13 @@ function exportChanges(d,acc,b0,bNow){
   const text=changesText(d,acc,b0,bNow);
   $('#zoomIn').innerHTML=`<h3>📤 Eksport zmian</h3><div class="mu">${acc.length} zamian w „${esc(d.name)}” · Bracket ${bLabel(b0.b)} → ${bLabel(bNow.b)}</div>
     <textarea readonly id="chTxt" style="margin-top:8px;min-height:220px;font-size:12px">${esc(text)}</textarea>
-    <div class="row" style="margin-top:10px"><button class="btn" id="chTxtBtn">📄 Zapisz / udostępnij TXT</button><button class="btn sec" id="chCopy">Kopiuj</button><button class="btn sec" id="chIn">Kopiuj tylko wchodzące</button></div>`;
+    <div class="row" style="margin-top:10px"><button class="btn" id="chTxtBtn">📄 Zapisz / udostępnij TXT</button><button class="btn sec" id="chCopy">Kopiuj</button><button class="btn sec" id="chIn">Kopiuj tylko wchodzące</button><button class="btn sec" id="chPdf">🖼️ PDF wchodzących</button></div>`;
   $('#zoom').style.display='block';nav({t:curTab,v:state.view,zoom:1});
   $('#zoomIn').onclick=e=>e.stopPropagation();
   const cp=async(t,msg)=>{try{await navigator.clipboard.writeText(t);toast(msg)}catch(e){$('#chTxt').select();toast('Zaznaczono — skopiuj ręcznie')}};
   $('#chTxtBtn').onclick=()=>exportTxt('zmiany-'+fileSafe(d.name)+'.txt',text+'\n');
   $('#chCopy').onclick=()=>cp(text,'Skopiowano zestawienie zmian');
+  $('#chPdf').onclick=()=>pdfDialog('Upgrade '+d.name,acc.map(s=>'1 '+s.inn.n).join('\n'));
   $('#chIn').onclick=()=>cp(acc.map(s=>'1 '+s.inn.n).join('\n'),'Skopiowano karty wchodzące');
 }
 let busy=false,loaded=null,miss=[];
@@ -865,7 +928,7 @@ async function drawBuy(d,b0,target,mode){
     <div style="margin-top:8px">Po zmianach: ${bPill(bAfter)} · do kupienia <b>${toBuy.length}</b> kart · <b>${sum.toFixed(2)} €</b>${shown.length-toBuy.length?` · ${shown.length-toBuy.length} masz w kolekcji`:''}</div>
     <div class="mu">Game Changery: w liście ${gcIn} z ${gcAvail} dostępnych dla tego dowódcy${mode==='keep'&&gcAvail?' (tryb „Zachowaj” je pomija)':''}.</div>
     ${skip.br||skip.price?`<div class="mu">Pominięto: ${skip.br?skip.br+' przekraczających bracket':''}${skip.br&&skip.price?', ':''}${skip.price?skip.price+' poza budżetem':''}</div>`:''}
-    <div class="row" style="margin-top:8px"><button class="btn" id="cmBuy">🛒 Zamów na Cardmarket</button><button class="btn sec" id="txtBuy">📄 TXT</button><button class="btn sec" id="cpBuy">Kopiuj</button><button class="btn sec" id="cpBuyDeck">Kopiuj talię po zmianach</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="cmBuy">🛒 Zamów na Cardmarket</button><button class="btn sec" id="txtBuy">📄 TXT</button><button class="btn sec" id="cpBuy">Kopiuj</button><button class="btn sec" id="cpBuyDeck">Kopiuj talię po zmianach</button><button class="btn sec" id="pdfBuy">🖼️ PDF</button></div>
     <div class="mu" style="margin-top:4px">Listę wkleisz w Cardmarket → Wants → Import.</div>
     ${shown.map((s,i)=>`<div class="sw">${s.inn.img?`<img src="${esc(s.inn.img)}" alt="" loading="lazy" data-bcmp="${i}">`:`<div data-bcmp="${i}" class="noimg">🔍</div>`}
       <div><div class="in" data-bcmp="${i}">＋ ${esc(s.inn.n)} ${s.own?'<span class="pill b12">masz ✓</span>':`<span class="mu">${s.inn.p!=null?s.inn.p.toFixed(2)+' €':'brak ceny'}</span>${s.lockedIn&&collection[s.inn.n]?` <span class="pill">🔒 w: ${esc(s.lockedIn[0])}</span>`:''}`}</div>
@@ -879,6 +942,7 @@ async function drawBuy(d,b0,target,mode){
   $('#cpBuy').onclick=()=>copy(toBuy.map(s=>'1 '+s.inn.n).join('\n'));
   $('#cmBuy').onclick=()=>orderCardmarket(toBuy.map(s=>'1 '+s.inn.n).join('\n'),toBuy.length);
   $('#txtBuy').onclick=()=>exportTxt('zakupy-'+fileSafe(d.name)+'.txt',toBuy.map(s=>'1 '+s.inn.n).join('\n')+'\n');
+  $('#pdfBuy').onclick=()=>pdfDialog('Zakupy '+d.name,toBuy.map(s=>'1 '+s.inn.n).join('\n'));
   $('#cpBuyDeck').onclick=()=>copy(applySwaps(d,shown).map(c=>(c.qty||1)+' '+c.n).join('\n'));
 }
 $('#upBody').onclick=e=>{

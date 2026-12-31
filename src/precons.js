@@ -147,12 +147,13 @@ function drawBuild(d){
     <div>Masz <b>${m.have}/${m.total}</b> kart (${pct}%) · brakuje <b>${m.miss.reduce((a,x)=>a+x.qty,0)}</b> · koszt ok. <b>${eur(cost)}</b>${noPrice?` <span class="mu">(${noPrice} bez ceny)</span>`:''}</div>
     <div class="prog" style="height:8px"><i style="width:${pct}%;background:var(--ok)"></i></div>
     <label class="mu" style="display:flex;gap:6px;align-items:center;margin:6px 0"><input type="checkbox" id="dvSkip" style="width:auto" ${skip?'checked':''}> Pomiń podstawowe lądy</label>
-    <div class="row"><button class="btn" id="dvCm" ${m.miss.length?'':'disabled'}>🛒 Zamów na Cardmarket</button><button class="btn sec" id="dvTxt" ${m.miss.length?'':'disabled'}>📄 TXT</button><button class="btn sec" id="dvCopy" ${m.miss.length?'':'disabled'}>Kopiuj</button></div>
+    <div class="row"><button class="btn" id="dvCm" ${m.miss.length?'':'disabled'}>🛒 Zamów na Cardmarket</button><button class="btn sec" id="dvTxt" ${m.miss.length?'':'disabled'}>📄 TXT</button><button class="btn sec" id="dvCopy" ${m.miss.length?'':'disabled'}>Kopiuj</button><button class="btn sec" id="dvPdfM" ${m.miss.length?'':'disabled'}>🖼️ PDF</button></div>
     <div class="mu" style="margin-top:4px">Format „1 Nazwa karty” — wklej w Cardmarket (Wants → Import), Moxfield lub ManaBox i zamów wszystko naraz.</div>
     ${m.miss.length?`<details style="margin-top:8px"><summary class="mu">Pokaż brakujące (${m.miss.length})</summary>${m.miss.map(x=>{const c=card(x.name);return `<div class="hrow" data-zoom="${esc(x.name)}" style="cursor:pointer"><span>${x.qty>1?x.qty+'× ':''}${esc(x.name)}</span><span class="mu">${c&&c.p!=null?eur(c.p*x.qty):'—'}</span></div>`}).join('')}</details>`:'<div style="margin-top:8px">✅ Masz wszystkie karty tej talii!</div>'}`;
   $('#dvSkip').onchange=e=>{state.skipBasics=e.target.checked;saveState();drawBuild(d)};
   $('#dvCm').onclick=()=>orderCardmarket(txt,m.miss.reduce((a,x)=>a+x.qty,0));
   $('#dvTxt').onclick=()=>exportTxt('brakujace-'+fileSafe(d.name)+'.txt',txt+'\n');
+  $('#dvPdfM').onclick=()=>pdfDialog('Brakujące '+d.name,txt);
   $('#dvCopy').onclick=async()=>{try{await navigator.clipboard.writeText(txt);toast('Skopiowano listę brakujących')}catch(e){toast('Kopiowanie zablokowane')}};
 }
 
@@ -203,10 +204,11 @@ async function renderDeck(){
   <div class="box" id="dvBuild"></div>
   ${s.top.length?`<div class="box"><h3>Najdroższe karty</h3>${s.top.map(([n,p])=>`<div class="hrow" data-zoom="${esc(n)}" style="cursor:pointer"><span>${esc(n)}</span><b>${eur(p)}</b></div>`).join('')}</div>`:''}
   ${guideHTML(d,cs,s)}
-  <div class="box"><h3>Lista kart (${cs.reduce((a,c)=>a+c.qty,0)})</h3>${order.filter(r=>groups[r]).map(r=>{const gg=groups[r].sort((a,b)=>(a.cmc-b.cmc)||a.n.localeCompare(b.n));
+  <div class="box"><h3>Lista kart (${cs.reduce((a,c)=>a+c.qty,0)}) <button class="btn sec" id="dvPdf" style="float:right;padding:4px 10px;font-size:13px">🖼️ PDF talii</button></h3>${order.filter(r=>groups[r]).map(r=>{const gg=groups[r].sort((a,b)=>(a.cmc-b.cmc)||a.n.localeCompare(b.n));
     return `<div class="hturn">${ROLE_PL[r]} (${gg.reduce((a,c)=>a+c.qty,0)})</div>${gg.map(c=>`<div class="item" data-zoom="${esc(c.n)}" style="cursor:pointer">${c.img?`<img src="${esc(c.img)}" alt="" loading="lazy">`:'<div class="noimg">🔍</div>'}
       <div class="grow"><div>${c.qty>1?c.qty+'× ':''}${esc(c.n)}${c.gc?' <span class="pill b3">GC</span>':''}</div><div class="mu">${esc((c.t||'').split(' — ')[0])} · CMC ${c.cmc}</div></div><span class="mu">${eur(c.p)}</span></div>`).join('')}`}).join('')}</div>`;
   drawBuild(d);drawColRow(d);
+  $('#dvPdf').onclick=()=>pdfDialog(d.name,d.cards.filter(c=>!BASICS.has(c.name)).map(c=>c.qty+' '+c.name).join('\n'));
   $('#dvUp').onclick=()=>{state.deck=d.id;state.accepted=[];state.mode='keep';state.view='sug';saveState();show('up')};
   $('#dvStar').onclick=()=>{mine.has(d.id)?mine.delete(d.id):mine.add(d.id);LS.set('mtg.mine',[...mine]);renderDeck()};
   if(!STATS.d[d.id]||!STATS.d[d.id].raw){STATS.d[d.id]={...s,score:STATS.d[d.id]&&STATS.d[d.id].score,rank:STATS.d[d.id]&&STATS.d[d.id].rank};LS.set('mtg.precStats',STATS)}
